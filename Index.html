@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Marées">
+<title>Marées Pornic</title>
+<style>
+  html, body { margin:0; background:#0b1620; color:#e8f1f8; font-family:-apple-system, Helvetica, Arial, sans-serif; }
+  body { display:flex; flex-direction:column; align-items:center; padding:calc(env(safe-area-inset-top) + 10px) 12px calc(env(safe-area-inset-bottom) + 24px); box-sizing:border-box; min-height:100%; }
+  h1 { font-size:22px; margin:6px 0 2px; }
+  #jour { font-size:14px; opacity:.7; margin-bottom:10px; }
+  #maintenant { font-size:40px; font-weight:700; margin:4px 0; }
+  #maintenant small { font-size:18px; font-weight:400; opacity:.7; }
+  #etat { font-size:16px; opacity:.85; margin-bottom:10px; text-align:center; }
+  #courbe { width:100%; max-width:560px; height:auto; background:#10263a; border-radius:12px; touch-action:pan-y; -webkit-user-select:none; user-select:none; }
+  table { width:100%; max-width:560px; border-collapse:collapse; margin-top:14px; font-size:16px; }
+  td, th { padding:8px 6px; text-align:left; border-bottom:1px solid #25435c; }
+  th { font-size:13px; opacity:.7; font-weight:600; }
+  .pm { color:#4fc3f7; font-weight:700; }
+  .bm { color:#ffb74d; font-weight:700; }
+  .boutons { display:flex; gap:10px; margin-top:12px; }
+  button { background:#1d3a52; color:#e8f1f8; border:0; border-radius:10px; padding:10px 18px; font-size:15px; }
+  #msg { font-size:13px; opacity:.6; margin-top:8px; text-align:center; max-width:560px; }
+  #credit { font-size:11px; opacity:.45; margin-top:18px; max-width:560px; text-align:center; line-height:1.4; }
+</style>
+</head>
+<body>
+<h1>Marées à Pornic</h1>
+<div id="jour"></div>
+<div id="maintenant">-- <small>m</small></div>
+<div id="etat">Chargement...</div>
+
+<svg id="courbe" viewBox="0 0 360 230"></svg>
+
+<table>
+  <thead><tr><th>Marée</th><th>Heure</th><th>Hauteur</th><th>Coef.</th></tr></thead>
+  <tbody id="tableau"></tbody>
+</table>
+
+<div class="boutons">
+  <button id="hier">Veille</button>
+  <button id="auj">Aujourd'hui</button>
+  <button id="demain">Lendemain</button>
+</div>
+<div id="msg">Touche ou glisse le doigt sur la courbe pour lire la hauteur à chaque heure.</div>
+<div id="credit"></div>
+
+<script>
+// ===== A REMPLIR : ta clé api-maree.fr entre les guillemets =====
+const CLE = "COLLE_TA_CLE_ICI";
+// ====================================================================
+
+const BASE = 'https://api-maree.fr';
+const NS = 'http://www.w3.org/2000/svg';
+const JOURS = ['dimanche','lundi','mardi','mercredi','jeudi','vendredi','samedi'];
+const MOIS = ['janvier','février','mars','avril','mai','juin','juillet','août','septembre','octobre','novembre','décembre'];
+
+let siteId = null;
+let decalage = 0; // 0 = aujourd'hui, -1 = veille, 1 = lendemain
+let serie = [];   // hauteurs d'eau du jour affiché
+let extrema = []; // pleines et basses mers du jour
+
+function el(nom, attrs, texte) {
+  const e = document.createElementNS(NS, nom);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (texte !== undefined) e.textContent = texte;
+  return e;
+}
+
+function pad(n) { return String(n).padStart(2, '0'); }
+function dateISO(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+
+async function appel(chemin, params) {
+  const url = BASE + chemin + '?' + new URLSearchParams(params).toString();
+  const r = await fetch(url, { headers: { 'Authorization': 'Bearer ' + CLE } });
+  if (!r.ok) throw new Error('Erreur ' + r.status);
+  return r.json();
+}
+
+// Retrouve l'identifiant de Pornic dans la liste des ports
+async function trouverSite() {
+  if (siteId) return siteId;
+  const j = await appel('/sites', {});
+  const s = j.sites.find(x => x.site_name.toLowerCase().includes('pornic'));
+  if (!s) throw new Error('Pornic introuvable dans la liste');
+  siteId = s.site_id;
+  return siteId;
+}
+
+async function charger() {
+  const etat = document.getElementById('etat');
+  if (CLE === '5f3508b8b69e8f230ce4d86295a40385') { etat.textContent = 'Il faut coller ta clé dans le code.'; return; }
+  etat.textContent = 'Chargement...';
+  try {
+    const site = await trouverSite();
+    const d = new Date();
+    d.setDate(d.getDate() + decalage);
+    const jour = dateISO(d);
+    const suivant = new Date(d); suivant.setDate(suivant.getDate() + 1);
+
+    document.getElementById('jour').textContent =
+      JOURS[d.getDay()] + ' ' + d.getDate() + ' ' + MOIS[d.getMonth()] + ' ' + d.getFullYear();
+
+    const [niv, ext] = await Promise.all([
+      appel('/water-levels', { site, from: jour + 'T00:00', to: dateISO(suivant) + 'T00:00', step: 10, tz: 'Europe/Paris' }),
+      appel('/tide-extrema', { site, from: jour, to: jour, tz: 'Europe/Paris' })
+    ]);
+
+    serie = niv.data.map(p => ({ t: new Date(p.time), h: p.height }));
+    extrema = (ext.data[0] && ext.data[0].extrema) || [];
+
+    dessiner();
+    remplirTableau();
+    majMaintenant();
+
+    const src = niv.source && niv.source.attribution;
+    document.getElementById('credit').textContent = src ||
+      'Données de marée fournies par api-maree.fr sous licence CC BY 4.0, calculées à partir des composantes harmoniques Ifremer / PREVIMER et recalées sur les observations REFMAR (Shom et partenaires). Les hauteurs sont arrondies pour l\'affichage.';
+  } catch (e) {
+    etat.textContent = 'Erreur : ' + e.message;
+  }
+}
+
+function remplirTableau() {
+  const tb = document.getElementById('tableau');
+  tb.innerHTML = '';
+  extrema.forEach(x => {
+    const tr = document.createElement('tr');
+    const pm = x.type === 'PM';
+    tr.innerHTML = '<td class="' + (pm ? 'pm' : 'bm') + '">' + (pm ? 'Pleine mer' : 'Basse mer') + '</td>' +
+      '<td>' + x.time.replace(':', 'h') + '</td>' +
+      '<td>' + x.height.toFixed(2).replace('.', ',') + ' m</td>' +
+      '<td>' + (pm && x.coef ? x.coef : '') + '</td>';
+    tb.appendChild(tr);
+  });
+}
+
+// Hauteur actuelle et sens de la marée (seulement pour aujourd'hui)
+function majMaintenant() {
+  const m = document.getElementById('maintenant');
+  const etat = document.getElementById('etat');
+  if (decalage !== 0 || serie.length < 2) {
+    m.innerHTML = '-- <small>m</small>';
+    etat.textContent = decalage === 0 ? '' : 'Touche la courbe pour lire une hauteur.';
+    return;
+  }
+  const now = new Date();
+  let i = serie.findIndex(p => p.t > now);
+  if (i <= 0) i = serie.length - 1;
+  const h = serie[i].h;
+  const monte = serie[i].h > serie[i - 1].h;
+  m.innerHTML = h.toFixed(2).replace('.', ',') + ' <small>m</small>';
+  etat.textContent = monte ? 'La marée monte' : 'La marée descend';
+}
+
+// Dimensions du graphique
+const W = 360, H = 230, G = 34, D = 10, HAUT = 16, BAS = 30;
+const w = W - G - D, h = H - HAUT - BAS;
+let hMin = 0, hMax = 6;
+
+function xDe(t) {
+  const debut = serie[0].t.getTime();
+  const fin = serie[serie.length - 1].t.getTime();
+  return G + w * (t.getTime() - debut) / (fin - debut);
+}
+function yDe(v) { return HAUT + h - h * (v - hMin) / (hMax - hMin); }
+
+function dessiner() {
+  const svg = document.getElementById('courbe');
+  svg.innerHTML = '';
+  if (serie.length < 2) return;
+
+  const hs = serie.map(p => p.h);
+  hMin = Math.floor(Math.min(...hs));
+  hMax = Math.ceil(Math.max(...hs));
+  if (hMax - hMin < 2) hMax = hMin + 2;
+
+  // Lignes horizontales et échelle en mètres
+  for (let v = hMin; v <= hMax; v += 1) {
+    svg.appendChild(el('line', { x1: G, x2: W - D, y1: yDe(v), y2: yDe(v), stroke: '#25435c', 'stroke-width': 1 }));
+    svg.appendChild(el('text', { x: G - 5, y: yDe(v) + 4, 'text-anchor': 'end', 'font-size': 10, fill: '#8fb3cc' }, v));
+  }
+  svg.appendChild(el('text', { x: G - 5, y: 10, 'text-anchor': 'end', 'font-size': 10, fill: '#8fb3cc' }, 'm'));
+
+  // Heures en bas, toutes les 3 heures
+  for (let hr = 0; hr <= 24; hr += 3) {
+    const t = new Date(serie[0].t.getTime() + hr * 3600000);
+    svg.appendChild(el('text', { x: xDe(t), y: H - 10, 'text-anchor': 'middle', 'font-size': 10, fill: '#8fb3cc' }, hr + 'h'));
+  }
+
+  // Surface sous la courbe, puis la courbe
+  const pts = serie.map(p => xDe(p.t).toFixed(1) + ' ' + yDe(p.h).toFixed(1));
+  svg.appendChild(el('path', { d: 'M' + pts.join(' L') + ' L' + xDe(serie[serie.length - 1].t) + ' ' + yDe(hMin) + ' L' + xDe(serie[0].t) + ' ' + yDe(hMin) + ' Z', fill: '#4fc3f7', opacity: .18 }));
+  svg.appendChild(el('path', { d: 'M' + pts.join(' L'), fill: 'none', stroke: '#4fc3f7', 'stroke-width': 2.5, 'stroke-linejoin': 'round' }));
+
+  // Repères des pleines et basses mers
+  extrema.forEach(x => {
+    const [hh, mm] = x.time.split(':').map(Number);
+    const t = new Date(serie[0].t); t.setHours(hh, mm, 0, 0);
+    const pm = x.type === 'PM';
+    svg.appendChild(el('circle', { cx: xDe(t), cy: yDe(x.height), r: 4, fill: pm ? '#4fc3f7' : '#ffb74d' }));
+  });
+
+  // Ligne "maintenant" pour aujourd'hui
+  if (decalage === 0) {
+    const now = new Date();
+    if (now >= serie[0].t && now <= serie[serie.length - 1].t) {
+      svg.appendChild(el('line', { x1: xDe(now), x2: xDe(now), y1: HAUT, y2: HAUT + h, stroke: '#ff5a36', 'stroke-width': 1.5, 'stroke-dasharray': '4 3' }));
+    }
+  }
+  svg.appendChild(el('g', { id: 'sonde' }));
+}
+
+// Bulle quand on touche la courbe
+function sonde(clientX) {
+  if (serie.length < 2) return;
+  const svg = document.getElementById('courbe');
+  const rect = svg.getBoundingClientRect();
+  const px = (clientX - rect.left) * (W / rect.width);
+  let i = Math.round(((px - G) / w) * (serie.length - 1));
+  i = Math.max(0, Math.min(serie.length - 1, i));
+  const p = serie[i];
+  const g = document.getElementById('sonde');
+  g.innerHTML = '';
+  const x = xDe(p.t), y = yDe(p.h);
+  g.appendChild(el('line', { x1: x, x2: x, y1: HAUT, y2: HAUT + h, stroke: '#e8f1f8', 'stroke-width': 1, 'stroke-dasharray': '3 3' }));
+  g.appendChild(el('circle', { cx: x, cy: y, r: 5, fill: '#e8f1f8' }));
+  const bw = 84, bh = 38;
+  let bx = x + 10; if (bx + bw > W - 2) bx = x - bw - 10;
+  g.appendChild(el('rect', { x: bx, y: HAUT + 4, width: bw, height: bh, rx: 8, fill: '#0b1620', stroke: '#3b6e96', 'stroke-width': 1.5, opacity: .95 }));
+  g.appendChild(el('text', { x: bx + 8, y: HAUT + 20, 'font-size': 11, 'font-weight': 700, fill: '#e8f1f8' }, pad(p.t.getHours()) + 'h' + pad(p.t.getMinutes())));
+  g.appendChild(el('text', { x: bx + 8, y: HAUT + 34, 'font-size': 11, fill: '#e8f1f8' }, p.h.toFixed(2).replace('.', ',') + ' m'));
+}
+
+const courbe = document.getElementById('courbe');
+courbe.addEventListener('pointerdown', e => sonde(e.clientX));
+courbe.addEventListener('pointermove', e => { if (e.buttons || e.pointerType === 'touch') sonde(e.clientX); });
+
+document.getElementById('hier').addEventListener('click', () => { decalage = Math.max(-30, decalage - 1); charger(); });
+document.getElementById('auj').addEventListener('click', () => { decalage = 0; charger(); });
+document.getElementById('demain').addEventListener('click', () => { decalage = Math.min(30, decalage + 1); charger(); });
+
+charger();
+setInterval(() => { if (decalage === 0) { dessiner(); majMaintenant(); } }, 60 * 1000);
+</script>
+</body>
+</html>
